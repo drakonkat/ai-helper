@@ -80,6 +80,16 @@ function integer(value, label, min, max) {
   return number;
 }
 
+function optionalCpuLimit(value) {
+  const text = String(value ?? "").trim();
+  if (!text || text === "0") return undefined;
+  const number = Number(text);
+  if (!/^\d+(?:\.\d{1,3})?$/.test(text) || number < 0.01 || number > 1024) {
+    throw new Error("Local LLM CPU limit: enter 0 for no limit, or a number between 0.01 and 1024 (at most three decimal places)");
+  }
+  return number;
+}
+
 const defined = input => Object.fromEntries(Object.entries(input || {}).filter(([, v]) => v !== undefined && v !== null));
 
 /** A file inside the models folder, as a forward-slash relative path. */
@@ -109,6 +119,7 @@ export function normalizeLocalLlmConfig(input = {}) {
   const unknown = operations.find(op => !LOCAL_LLM_OPERATIONS.includes(op));
   if (unknown) throw new Error("Local LLM operations: '" + unknown + "' is not one of " + LOCAL_LLM_OPERATIONS.join(", "));
   const gpus = text("gpus").toLowerCase() === "none" ? "" : text("gpus");
+  const cpus = optionalCpuLimit(value.cpus);
   const config = {
     enabled,
     containerName: text("containerName"),
@@ -119,6 +130,7 @@ export function normalizeLocalLlmConfig(input = {}) {
     lora: modelFile(value.lora, "Local LLM LoRA adapter", false),
     alias: text("alias"),
     gpus,
+    ...(cpus === undefined ? {} : { cpus }),
     ctxSize: integer(value.ctxSize, "Local LLM context size", 512, 4194304),
     parallel: integer(value.parallel, "Local LLM parallel slots", 1, 64),
     extraArgs: splitLlmArgs(value.extraArgs).join(" "),
@@ -274,6 +286,7 @@ export function localLlmRunArgs(llm, { configHash }) {
     "--mount", "type=bind,source=" + llm.modelsDir + ",target=" + MODELS_DIR + ",readonly",
     "--label", "io.aih.managed=true", "--label", "io.aih.role=llm", "--label", "io.aih.config=" + configHash];
   if (llm.gpus) args.push("--gpus", llm.gpus);
+  if (llm.cpus !== undefined) args.push("--cpus", String(llm.cpus));
   args.push(llm.image, "--model", MODELS_DIR + "/" + llm.model);
   if (llm.lora) args.push("--lora", MODELS_DIR + "/" + llm.lora);
   args.push("--alias", llm.alias, "--host", "0.0.0.0", "--port", String(LLM_PORT),
@@ -314,11 +327,17 @@ export async function inspectContainer(name, run = execCommand, timeout = 5000) 
     image: container?.Config?.Image || null,
     status: container?.State?.Status || "unknown",
     running: container?.State?.Running === true,
+    exitCode: container?.State?.ExitCode,
+    healthStatus: container?.State?.Health?.Status,
     startedAt: Number.isFinite(started) && started > 0 ? new Date(started).toISOString() : undefined,
     managed: labels["io.aih.managed"] === "true",
     role: labels["io.aih.role"] || null,
     configHash: labels["io.aih.config"] || null,
     composeProject: labels["com.docker.compose.project"] || null,
+    composeService: labels["com.docker.compose.service"] || null,
+    cpus: container?.HostConfig?.NanoCpus ? container.HostConfig.NanoCpus / 1e9
+      : container?.HostConfig?.CpuQuota > 0 && container?.HostConfig?.CpuPeriod > 0
+        ? container.HostConfig.CpuQuota / container.HostConfig.CpuPeriod : 0,
     // Read only to adopt a container aih did not create.
     env: container?.Config?.Env || [],
     cmd: container?.Config?.Cmd || [],
@@ -419,6 +438,7 @@ export function adoptedLocalLlmSettings(container, imageEnv, route, containerNam
     enabled: true, containerName, image: container.image, port: container.ports[internal + "/tcp"]?.[0]?.HostPort ?? LOCAL_LLM_DEFAULTS.port,
     modelsDir: models.source, model: inModels(values["--model"], "the model"), lora: inModels(values["--lora"], "the LoRA adapter"),
     alias, gpus, ctxSize: values["--ctx-size"], parallel, extraArgs: extra.join(" "), operations: route.operations,
+    cpus: container.cpus,
     maxConcurrent: route.maxConcurrent ?? parallel, timeout: route.timeout, maxContextTokens: route.maxContextTokens, maxCompletionTokens: route.maxCompletionTokens,
   });
 }

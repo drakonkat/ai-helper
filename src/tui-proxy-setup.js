@@ -40,6 +40,7 @@ export const LOCAL_LLM_FIELDS = Object.freeze([
   { key: "hindsightLocalAlias", llm: "alias", group: LOCAL, label: "Model alias", help: "Name the server answers to and Hindsight asks for (--alias)." },
   { key: "hindsightLocalPort", llm: "port", group: LOCAL, label: "Host port", help: "Loopback port of the server, for its health check and your own tests. Hindsight uses the Docker network. Default 8085." },
   { key: "hindsightLocalGpus", llm: "gpus", group: LOCAL, label: "GPUs", help: "docker --gpus value: all, a count, device=0,1, or none for CPU only (then use a CPU image tag)." },
+  { key: "hindsightLocalCpus", llm: "cpus", group: LOCAL, label: "CPU limit (logical CPUs)", help: "Docker CPU time quota for llama.cpp, e.g. 2 or 1.5. Empty or 0 means no quota." },
   { key: "hindsightLocalCtxSize", llm: "ctxSize", group: LOCAL, label: "Context size", help: "Total --ctx-size, shared by the parallel slots: each slot gets context / slots tokens." },
   { key: "hindsightLocalParallel", llm: "parallel", group: LOCAL, label: "Parallel slots", help: "--parallel: requests served at the same time." },
   { key: "hindsightLocalExtraArgs", llm: "extraArgs", group: LOCAL, label: "Extra llama-server arguments", help: "Space-separated, e.g. --jinja --n-gpu-layers 999 --flash-attn on --no-kv-unified --metrics. Model, adapter, alias, host, port, context and slots come from the fields above." },

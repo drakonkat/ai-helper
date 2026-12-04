@@ -10,6 +10,10 @@ import { compareVersions, getServiceVersions } from "./utils/versions.js";
 import { installServiceUpdate, serviceStartCommand } from "./service-updates.js";
 import { configureCodexForProxy } from "./codex-routing.js";
 import {
+  composeArgs, composeState, inspectHindsightCompose, probeComposeLlm, startComposeHindsight,
+  stopComposeHindsight, updateComposeHindsight, withComposeLock,
+} from "./hindsight-compose.js";
+import {
   HINDSIGHT_DEFAULTS,
   HINDSIGHT_REPOSITORY,
   HINDSIGHT_NETWORK,
@@ -60,6 +64,7 @@ export class ServiceManager {
   runDocker = execCommand;
   probeHealth = probeHindsightHealth;
   probeLlmHealth = probeLocalLlmHealth;
+  probeHindsightComposeLlm = probeComposeLlm;
   smokeTestLlm = smokeTestLocalLlm;
   fileExists = existsSync;
   hindsightStartTimeoutMs = 180000;
@@ -74,6 +79,39 @@ export class ServiceManager {
     catch (error) {
       if (strict) throw error;
       return normalizeHindsightConfig(HINDSIGHT_DEFAULTS);
+    }
+  }
+
+  async saveHindsightCompose(file) {
+    const state = this.readState();
+    const startServices = normalizeStartServices(state.config?.startServices).filter(id => id !== "hindsight");
+    if (!file) {
+      state.config = { ...state.config, startServices: startServices.length ? startServices : ["ocx", "proxy"] };
+      delete state.config.hindsightCompose;
+      this.saveState(state);
+      return null;
+    }
+    const config = this.hindsightConfig(state, { strict: true });
+    const target = await inspectHindsightCompose(this, file, config.localLlm);
+    await composeState(this, target);
+    state.config = { ...state.config, hindsightCompose: target, startServices: normalizeStartServices([...startServices, "hindsight"]) };
+    this.saveState(state);
+    return target;
+  }
+
+  async withRegisteredHindsightCompose(state, action) {
+    const saved = state.config.hindsightCompose;
+    try {
+      const config = this.hindsightConfig(state, { strict: true });
+      return await withComposeLock(saved.file, async () => {
+        const target = await inspectHindsightCompose(this, saved.file, config.localLlm);
+        for (const key of ["project", "containerName", "bridgeName", "apiPort", "uiPort"]) {
+          if (target[key] !== saved[key]) throw new Error("Compose identity or ports changed; register the file again.");
+        }
+        return action(target, config);
+      });
+    } catch (error) {
+      return { success: false, message: `Hindsight Compose: ${error.message}` };
     }
   }
 
@@ -278,6 +316,29 @@ export class ServiceManager {
   async syncDockerService(state, id) {
     const svc = state.services[id] || {};
     const config = this.hindsightConfig(state);
+    const compose = id === "hindsight" ? state.config?.hindsightCompose : null;
+    if (compose) {
+      const { api, ui } = hindsightUrls(compose);
+      let stack;
+      let health;
+      let runtimeError;
+      try {
+        stack = await composeState(this, compose);
+        if (stack.running) health = await this.probeHealth(api);
+      } catch (error) { runtimeError = error.message; }
+      const next = {
+        id, name: SERVICES[id].name, runtime: "docker",
+        command: `docker compose (${compose.project})`,
+        status: stack?.running ? "running" : "stopped",
+        startedAt: stack?.running ? stack.main.startedAt : undefined,
+        url: ui, apiUrl: api, containerName: compose.containerName, containerId: stack?.main?.id,
+        containerStatus: health?.state || stack?.main?.status || (runtimeError ? undefined : "missing"),
+        managed: true, runtimeError,
+      };
+      if (JSON.stringify(next) === JSON.stringify(svc)) return false;
+      state.services[id] = next;
+      return true;
+    }
     const target = this.dockerTarget(id, config);
     let container = null;
     let runtimeError;
@@ -510,6 +571,13 @@ export class ServiceManager {
    */
   async startDockerService(id) {
     const state = this.readState();
+    if (id === "hindsight" && state.config?.hindsightCompose) {
+      return this.withRegisteredHindsightCompose(state, async (target, config) => {
+        const result = await startComposeHindsight(this, target, config);
+        const urls = hindsightUrls(target);
+        return { ...result, url: urls.ui, apiUrl: urls.api, containerName: target.containerName };
+      });
+    }
     let config;
     try { config = this.hindsightConfig(state, { strict: true }); }
     catch (error) { return { success: false, message: `Invalid Hindsight settings: ${error.message}. Fix them with 'aih status --ui' (c).` }; }
@@ -684,7 +752,11 @@ export class ServiceManager {
   }
 
   async stopDockerService(id) {
-    const config = this.hindsightConfig();
+    const savedState = this.readState();
+    if (id === "hindsight" && savedState.config?.hindsightCompose) {
+      return this.withRegisteredHindsightCompose(savedState, target => stopComposeHindsight(this, target));
+    }
+    const config = this.hindsightConfig(savedState);
     const llm = config.localLlm;
     // Hindsight first, then the server it calls. Never kill port owners: on Windows they are Docker Desktop's own processes.
     const names = id === LOCAL_LLM_ID ? [llm.containerName] : [config.containerName, ...(llm.enabled ? [llm.containerName] : [])];
@@ -713,7 +785,13 @@ export class ServiceManager {
     this.updatesInProgress.add(id);
     try {
       if (id === LOCAL_LLM_ID) return await this.updateLocalLlm(id);
-      const config = this.hindsightConfig(this.readState(), { strict: true });
+      const state = this.readState();
+      if (state.config?.hindsightCompose) {
+        if (adopt) return { success: false, message: "Hindsight is already managed by Compose. Do not use --adopt." };
+        return await this.withRegisteredHindsightCompose(state, (target, config) =>
+          updateComposeHindsight(this, target, config, getVersions));
+      }
+      const config = this.hindsightConfig(state, { strict: true });
       const name = config.containerName;
       const docker = await dockerInfo(this.runDocker);
       if (!docker.available) return { success: false, message: `Docker is not available (${docker.error}). Start Docker Desktop and retry.` };
@@ -941,7 +1019,11 @@ export class ServiceManager {
 
   /** Applies saved settings to running aih-managed containers by recreating them; a disabled local LLM is stopped. */
   async applyHindsightConfiguration() {
-    const config = this.hindsightConfig(this.readState());
+    const state = this.readState();
+    if (state.config?.hindsightCompose) {
+      return { success: true, message: "Hindsight's runtime is managed by its Compose file; it was not recreated." };
+    }
+    const config = this.hindsightConfig(state);
     const llm = config.localLlm;
     let container;
     let llmContainer;
@@ -1235,12 +1317,16 @@ export class ServiceManager {
    */
   async showLogs(serviceId, lines = 50, follow = false) {
     if (isDocker(serviceId)) {
-      const { containerName } = this.dockerTarget(serviceId, this.hindsightConfig());
+      const state = this.readState();
+      const compose = serviceId === "hindsight" ? state.config?.hindsightCompose : null;
+      const { containerName } = this.dockerTarget(serviceId, this.hindsightConfig(state));
+      const options = ["--tail", String(lines), ...(follow ? ["--follow"] : [])];
+      const args = compose ? composeArgs(compose.file, ["logs", ...options]) : ["logs", ...options, containerName];
       const logPath = getServiceLogPath(serviceId);
       if (existsSync(logPath)) console.log(gray(`[aih] Docker commands run by aih are logged in: ${logPath}`));
-      console.log(gray(`[aih] docker logs --tail ${lines}${follow ? " --follow" : ""} ${containerName}\n`));
+      console.log(gray(`[aih] Logs for ${compose?.project || containerName}\n`));
       await new Promise(resolve => {
-        const child = spawn("docker", ["logs", "--tail", String(lines), ...(follow ? ["--follow"] : []), containerName],
+        const child = spawn("docker", args,
           { stdio: "inherit", windowsHide: true });
         child.once("error", error => { console.log(red(`[aih] Cannot run docker logs: ${error.message}`)); resolve(); });
         child.once("exit", resolve);

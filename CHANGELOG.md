@@ -4,6 +4,16 @@ All notable changes to **`ai-helper` (`aih`)** are documented in this file.
 
 ---
 
+## [1.2.22] - 2026-12-04
+
+### Added
+- Register an existing isolated Hindsight stack with `aih config hindsight-compose="ABSOLUTE_PATH"`. Start, stop, status and logs now support the Compose project without adopting or dismantling it. The shared local LLM is started first and kept running when only Hindsight stops.
+- `aih update hindsight` can upgrade a registered Compose stack on a verified copy of its PostgreSQL volume, keeping the previous Compose configuration and volume for rollback.
+- Set an optional CPU quota for the aih-managed local LLM. The quota persists when aih recreates its container; Compose continues to own the API and bridge quotas.
+
+### Fixed
+- Check that the configured Hindsight Reflect budget fits the local LLM context and verify the backend's slot, context and LoRA before starting the Compose stack.
+
 ## [1.2.21] - 2026-11-23
 
 ### Added

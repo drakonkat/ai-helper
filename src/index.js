@@ -70,8 +70,12 @@ ${bold("HINDSIGHT (DOCKER):")}
   again), archives the data volume in ~/.aih/backups and recreates the container. A container
   not created by aih (e.g. docker compose) is left alone until adopted: update hindsight --adopt
   imports its image, ports, volume and environment and recreates it on the same volume.
+  Keep an isolated Compose stack intact instead: aih config hindsight-compose="ABSOLUTE_PATH"
+  registers the stack and adds it to Startup. aih start/stop/status/update hindsight
+  operate on the project; updates clone the data volume and keep the previous copy.
   Optional local LLM (hindsight-llm, llama.cpp server): enable it in status --ui (c); start/stop
-  hindsight also start it first and stop it last. Its image tag is pinned: update re-pulls it only.
+  native hindsight starts it first and stops it last; Compose stop leaves it running.
+  Its image tag is pinned: update re-pulls it only.
 
 ${bold("OPTIONS:")}
   ${gray("-n, --lines <num>")}     Number of log lines to show (logs only; default: 50)
@@ -338,8 +342,14 @@ export async function main({ updateSelfImpl = updateSelf } = {}) {
 
   switch (command) {
     case "config": {
+      if (targets.length === 1 && targets[0].startsWith("hindsight-compose=") && !rawArgs.some(arg => arg.startsWith("-"))) {
+        const target = await manager.saveHindsightCompose(targets[0].slice("hindsight-compose=".length));
+        console.log(green(target ? `Hindsight Compose registered at ${target.file}; enabled in Startup.`
+          : "Hindsight Compose unregistered and Hindsight removed from Startup; containers unchanged."));
+        break;
+      }
       if (targets.length !== 1 || !targets[0].startsWith("pxpipe-models=") || rawArgs.some(arg => arg.startsWith("-"))) {
-        throw new Error('Usage: aih config pxpipe-models="model1,model2" (use pxpipe-models= for pxpipe defaults)');
+        throw new Error('Usage: aih config pxpipe-models="model1,model2" or aih config hindsight-compose="ABSOLUTE_PATH"');
       }
       const state = manager.readState();
       state.config = { ...state.config, pxpipeModels: targets[0].slice("pxpipe-models=".length) };

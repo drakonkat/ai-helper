@@ -99,6 +99,18 @@ bun add -g @drakonkat/ai-helper
 
 ### Hindsight (Docker)
 
+#### Manage an existing offline Compose stack
+
+Run `aih config hindsight-compose="ABSOLUTE_PATH"` to register the Compose file and include Hindsight in the saved Startup selection. This is separate from `--adopt`: Compose continues to own the containers, the private network, the loopback bridge and the external pg0 volume. The existing aih-managed local LLM must be configured for one slot, with the same model alias as the Compose file.
+
+- `aih start hindsight` ensures the shared LLM is running before bringing up the Compose services, then verifies API and model connectivity. If the stack is already healthy, it is not recreated.
+- `aih stop hindsight` stops the Compose stack without stopping the shared LLM. Status and logs refer to the Compose project.
+- `aih update hindsight` checks the current stable release explicitly, copies the cleanly stopped database to a new volume and tries the pinned new release on that copy. The previous database volume and a `compose.yaml.before-*` file are kept. If startup or health fails, aih restores the prior pin and starts the original volume. Keep the saved Compose file and previous volume together for manual rollback; later writes are not copied backwards.
+
+The Compose file must pin an official numeric version and declare an external named pg0 volume. Updates assume both pins are literal YAML scalars. Updates do not run automatically during startup.
+
+Set **CPU limit (logical CPUs)** in the local LLM setup to cap the inference container, or leave it empty for no quota. Set any API and bridge CPU quotas in Compose. Keep the Compose Reflect prompt plus completion budget within the configured LLM context; restart the LLM after changing its quota or context.
+
 [Hindsight](https://github.com/vectorize-io/hindsight) replaces agentmemory as the
 memory service. It runs in Docker, so **Docker Desktop (Windows/macOS) or Docker
 Engine (Linux) must be installed and running**. aih tracks it by container state,

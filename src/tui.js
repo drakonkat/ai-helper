@@ -766,7 +766,9 @@ export class Dashboard {
       if (command === "check") {
         wizard.checks = [];
         const checks = await preflightProxy(options, (await manager.syncState()).services.proxy);
-        if (hindsight) checks.push(...await preflightHindsight(hindsight.config, { newKey: hindsight.apiKey }));
+        const compose = manager.readState().config?.hindsightCompose;
+        if (compose) checks.push(`Hindsight runtime: Docker Compose (${compose.file})`);
+        else if (hindsight) checks.push(...await preflightHindsight(hindsight.config, { newKey: hindsight.apiKey }));
         wizard.checks = checks;
       } else {
         const startup = { startServices: wizard.draft.startServices.split(","), ...(hindsight ? { hindsight } : {}) };
